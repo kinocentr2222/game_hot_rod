@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <title>Хот Род — мини‑игра</title>
+    <style>
+      :root { --brand:#E63B2E; --bg:#111; --panel:#1A1A1A; --text:#EDEDED; }
+      html,body { height:100%; margin:0; }
+      body { background:#0f0f0f; color:var(--text); font-family:Arial, Helvetica, sans-serif; display:flex; align-items:center; justify-content:center; padding:20px; -webkit-text-size-adjust:100%; min-height:100svh; }
+      * { touch-action: manipulation; }
+      .card { width:100%; max-width:600px; background:#121212; border:1px solid #222; border-radius:12px; padding:16px; }
+      .title { margin:0 0 12px 0; font-size:22px; font-weight:900; text-align:center; }
+      #stageWrap { position:relative; background:linear-gradient(#0f0f0f,#161616); border:1px solid #222; border-radius:10px; padding:12px; }
+      #stage { width:100%; height:auto; display:block; background:#0f0f0f; border-radius:8px; }
+      #hud { position:absolute; top:10px; left:14px; font-size:14px; color:#fff; background:rgba(0,0,0,0.35); padding:4px 8px; border-radius:6px; }
+      .btn { display:inline-block; background:var(--brand); color:#fff; padding:12px 18px; border-radius:8px; font-weight:700; text-decoration:none; border:0; cursor:pointer; }
+      .actions { text-align:center; margin-top:12px; }
+      /* Overlays */
+      .overlay { display:none; position:absolute; inset:12px; border-radius:8px; background:rgba(0,0,0,0.88); color:#fff; align-items:center; justify-content:center; text-align:center; padding:20px; }
+      .overlay h2 { color:var(--brand); margin:0 0 8px 0; font-size:28px; }
+      .note { text-align:center; color:#bdbdbd; font-size:13px; margin-top:10px; }
+      @media (max-height: 620px) {
+        .note { display:none; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1 class="title">МИНИ‑ИГРА: КТО ДАЛЬШЕ УЕДЕТ?!</h1>
+      <div id="stageWrap">
+        <canvas id="stage"></canvas>
+        <div id="hud">Счёт: 0</div>
+        <div id="crash" class="overlay">
+          <div>
+            <h2>АВАРИЯ</h2>
+            <div id="finalScore" style="margin-bottom:12px;">Счёт: 0</div>
+            <button id="restart" class="btn">НАЧАТЬ ЗАНОВО</button>
+          </div>
+        </div>
+        <div id="win" class="overlay">
+          <div>
+            <h2>🏆 ПОЗДРАВЛЯЕМ!</h2>
+            <div style="margin-bottom:12px;">Вы достигли 1500 очков!</div>
+            <a class="btn" href="https://kinocentr2222.github.io/priz/ПРИЗ.jpg" download="hot_rod_prize.jpg">СКАЧАТЬ ПОСТЕР</a>
+          </div>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="start" class="btn">🎮 НАЧАТЬ ИГРУ</button>
+      </div>
+      <div class="note">Управление: стрелки ← → на клавиатуре или клики/свайпы по дороге</div>
+    </div>
+
+    <script>
+      (function(){
+        const canvas = document.getElementById('stage');
+        const ctx = canvas.getContext('2d');
+        const hud = document.getElementById('hud');
+        const startBtn = document.getElementById('start');
+        const restartBtn = document.getElementById('restart');
+        const crash = document.getElementById('crash');
+        const win = document.getElementById('win');
+        const finalScoreEl = document.getElementById('finalScore');
+
+        const W = 320, H = 400; // размер для заполнения блока
+        // Параметры дороги и машины (в логических единицах)
+        const roadWidth = 240; const laneCount = 3; const laneWidth = roadWidth / laneCount;
+        let roadLeft = (W - roadWidth) / 2;
+        let laneCenters = [0,1,2].map(i => roadLeft + i*laneWidth + laneWidth/2);
+        function sizeCanvas(){
+          // Без DPR-скейлинга для предсказуемости: рисуем в логических 320x400
+          canvas.width = W; canvas.height = H;
+          canvas.style.width = '100%';
+          canvas.style.maxWidth = '500px';
+          canvas.style.height = 'auto';
+          ctx.setTransform(1,0,0,1,0,0);
+          render();
+        }
+
+        let running = false, score = 0, speed = 2, spawnTimer = 0;
+        let carX = laneCenters[1], carY = H - 100; // по центру
+        let carW = 28, carH = 48;
+        let keyLeft = false, keyRight = false;
+        let touchStartX = null, lastSwipeActionAt = 0;
+        let lastKeyActionAt = 0;
+        let obstacles = [];
+        let rafId = 0;
+        let dashOffset = 0;
+        let hasEverStarted = false;
+        const PRIZE_URL = 'https://kinocentr2222.github.io/priz/ПРИЗ.jpg';
+
+        // Инициализация canvas после объявления всех переменных
+        sizeCanvas();
+
+        function reset(){
+          running = false; score = 0; speed = 2; spawnTimer = 0; obstacles = []; carX = laneCenters[1]; carY = H - 100;
+          hud.textContent = 'Счёт: 0';
+          crash.style.display = 'none'; win.style.display = 'none';
+          render();
+        }
+
+        function start(){ 
+          console.log('Starting game...');
+          running = true; 
+          hasEverStarted = true; 
+          loop(); 
+        }
+        function loop(){ if (!running) return; update(); render(); rafId = requestAnimationFrame(loop); }
+
+        function update(){
+          score += 3; // быстрый набор очков
+          if (score % 200 === 0 && speed < 8) speed += 0.3;
+          hud.textContent = 'Счёт: ' + score;
+          
+          spawnTimer--;
+          if (spawnTimer <= 0) { spawnObstacle(); spawnTimer = Math.max(48 - Math.floor(score/300), 18); }
+          obstacles.forEach(o => o.y += speed);
+          obstacles = obstacles.filter(o => o.y < H + 50);
+
+          // управление стрелками - плавное движение
+          if (keyLeft) carX -= 4;
+          if (keyRight) carX += 4;
+          // клип по границам дороги
+          let minX = roadLeft + 16, maxX = roadLeft + roadWidth - 16;
+          if (carX < minX) carX = minX; if (carX > maxX) carX = maxX;
+
+          // победа
+          if (score >= 1500) {
+            running = false;
+            win.style.display = 'flex';
+            // авто-скачивание приза
+            try {
+              const a = document.createElement('a');
+              a.href = PRIZE_URL;
+              a.download = 'hot_rod_prize.jpg';
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+            } catch(_) {}
+            cancelAnimationFrame(rafId);
+          }
+
+          // столкновения
+          const carRect = { x: carX - carW/2 + 6, y: carY - carH/2 + 6, w: carW - 12, h: carH - 12 };
+          for (let o of obstacles){
+            const ox = o.x - o.w/2 + 6, oy = o.y - o.h/2 + 6, ow = o.w - 12, oh = o.h - 12;
+            if (carRect.x < ox + ow && carRect.x + carRect.w > ox && carRect.y < oy + oh && carRect.y + carRect.h > oy){
+              running = false; finalScoreEl.textContent = 'Счёт: ' + score; crash.style.display = 'flex'; cancelAnimationFrame(rafId); break;
+            }
+          }
+        }
+
+        function render(){
+          ctx.clearRect(0,0,W,H);
+          // дорога
+          ctx.fillStyle = '#202020'; ctx.fillRect(roadLeft, 0, roadWidth, H);
+          // разделительные с эффектом движения
+          ctx.strokeStyle = '#555'; ctx.lineWidth = 2; ctx.setLineDash([10,10]);
+          dashOffset = (dashOffset + speed*1.2) % 20;
+          ctx.lineDashOffset = -dashOffset;
+          for (let i=1;i<laneCount;i++){ const x = roadLeft + i*laneWidth; ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+          ctx.setLineDash([]); ctx.lineDashOffset = 0;
+          // машина
+          drawCar(carX, carY, '#E63B2E');
+          // препятствия
+          obstacles.forEach(o => drawCar(o.x, o.y, o.color, o.w, o.h));
+        }
+
+        function drawCar(cx, cy, color, w = carW, h = carH){
+          const x = cx - w/2, y = cy - h/2;
+          ctx.fillStyle = color; ctx.fillRect(x, y, w, h);
+          ctx.fillStyle = '#111';
+          ctx.fillRect(x-4, y+6, 6, 12); ctx.fillRect(x+w-2, y+6, 6, 12);
+          ctx.fillRect(x-4, y+h-18, 6, 12); ctx.fillRect(x+w-2, y+h-18, 6, 12);
+          ctx.fillStyle = '#87CEEB';
+          ctx.fillRect(x+4, y+8, w-8, 8); ctx.fillRect(x+4, y+22, w-8, 8);
+        }
+
+        function spawnObstacle(){
+          const lane = Math.floor(Math.random()*laneCount);
+          const colors = ['#E53E3E','#3182CE','#38A169','#D69E2E','#805AD5'];
+          obstacles.push({ x: laneCenters[lane], y: -20, w: Math.max(28, laneWidth*0.6), h: 36, color: colors[Math.floor(Math.random()*colors.length)] });
+        }
+
+        // управление стрелками - плавное движение
+        document.addEventListener('keydown', e => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key==='a' || e.key==='A' || e.key==='d' || e.key==='D') { e.preventDefault(); }
+          if (e.key==='ArrowLeft' || e.key==='a' || e.key==='A') keyLeft=true;
+          if (e.key==='ArrowRight' || e.key==='d' || e.key==='D') keyRight=true;
+        }, { passive:false });
+        document.addEventListener('keyup', e => {
+          if (e.key==='ArrowLeft' || e.key==='a' || e.key==='A') keyLeft=false;
+          if (e.key==='ArrowRight' || e.key==='d' || e.key==='D') keyRight=false;
+        });
+        canvas.addEventListener('click', e => {
+          const r = canvas.getBoundingClientRect(); const rel = (e.clientX - r.left) / r.width; const lane = Math.floor(rel*3);
+          carX = laneCenters[Math.max(0,Math.min(2,lane))];
+        });
+        // Tap to lane select + swipe left/right to change полосу
+        canvas.addEventListener('touchstart', e => {
+          const t=e.touches[0];
+          touchStartX = t.clientX;
+          const r=canvas.getBoundingClientRect(); const rel=(t.clientX-r.left)/r.width; const lane=Math.floor(rel*3);
+          carX=laneCenters[Math.max(0,Math.min(2,lane))];
+        }, {passive:true});
+        canvas.addEventListener('touchmove', e => {
+          if (!running) return;
+          const t=e.touches[0];
+          if (touchStartX==null) { touchStartX = t.clientX; return; }
+          const dx = t.clientX - touchStartX;
+          const now = performance.now();
+          // ограничим частоту срабатываний свайпа
+          if (Math.abs(dx) > 24 && now - lastSwipeActionAt > 160) {
+            // определить текущую полосу и сместиться на соседнюю
+            let currentLaneIndex = laneCenters.reduce((bestIdx, cx, idx) => Math.abs(cx - carX) < Math.abs(laneCenters[bestIdx] - carX) ? idx : bestIdx, 0);
+            if (dx < 0) currentLaneIndex = Math.max(0, currentLaneIndex - 1);
+            if (dx > 0) currentLaneIndex = Math.min(laneCount-1, currentLaneIndex + 1);
+            carX = laneCenters[currentLaneIndex];
+            lastSwipeActionAt = now;
+            touchStartX = t.clientX; // для цепочки коротких свайпов
+          }
+        }, {passive:true});
+        canvas.addEventListener('touchend', () => { touchStartX = null; }, {passive:true});
+        //
+
+        startBtn.addEventListener('click', (e) => { 
+          e.preventDefault();
+          e.stopPropagation();
+          console.log('Start button clicked');
+          reset(); 
+          start(); 
+        });
+        restartBtn.addEventListener('click', (e) => { 
+          e.preventDefault();
+          e.stopPropagation();
+          reset(); 
+          start(); 
+        });
+        // автозапуск при первом действии пользователя
+        canvas.addEventListener('click', (e) => { 
+          if (!running && !hasEverStarted) { 
+            e.preventDefault();
+            e.stopPropagation();
+            reset(); 
+            start(); 
+          } 
+        });
+        document.addEventListener('keydown', (e) => {
+          if (!running && !hasEverStarted && (e.key === 'Enter' || e.key === ' ')) { 
+            e.preventDefault(); 
+            reset(); 
+            start(); 
+          }
+        }, { passive:false });
+
+        // адаптация при ресайзе
+        window.addEventListener('resize', sizeCanvas);
+
+        // первичный рендер
+        reset();
+      })();
+    </script>
+  </body>
+  </html>
+
+
